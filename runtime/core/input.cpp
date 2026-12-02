@@ -134,13 +134,15 @@ void PadThread() {
 
 void Init() {
     if (g_sdl) return;  // started already for the game code window
-    // WGI reads the triggers apart and HIDAPI takes PlayStation and Switch pads. Reads come from the guest's threads,
-    // so SDL's own thread takes the device notices.
+    // XInput takes Xbox pads (any XInput device, clone receivers too: Windows.Gaming.Input skipped an Xbox 360
+    // wireless receiver with product ID 02A1, EoN issue #7, where XInput reads it), WGI the rest it knows, both with the
+    // triggers apart, and HIDAPI takes PlayStation and Switch pads. SDL's WGI leaves XInput's devices to XInput, so no
+    // pad is seen twice. Reads come from the guest's threads, so SDL's own thread takes the device notices.
     SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_WGI, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
-    SDL_SetHint(SDL_HINT_XINPUT_ENABLED, "0");
+    SDL_SetHint(SDL_HINT_XINPUT_ENABLED, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "0");
     if (!SDL_Init(SDL_INIT_GAMEPAD)) {
         LOGE("input: SDL failed to start, no controllers: %s", SDL_GetError());
