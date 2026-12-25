@@ -377,6 +377,35 @@ void OpenGameWindow(bool apply) { SendMessageW(g_hwnd, kOpenWindow, apply, 0); }
 
 bool Paused() { return Get().pause_unfocused && !g_active && g_hwnd && IsWindowVisible(g_hwnd); }
 
+// Pace with a frame a refresh (g_shown_ns): where the title's next frame starts, period after the last or corrected.
+// The display is the clock. Ours drifts against it, and each time it passed a refresh a frame was shown twice or not at
+// all; ahead of it, frames would queue and the controls lag. So the title's frames start with the refresh, moved there
+// by 20 us a frame at most (0.3% at 144).
+// A stall (loading, a busy corner) leaves a frame queued too many, and since presents wait for the refresh it stays: the
+// controls lag by a refresh for good. The title sitting out one refresh drains it without a gap on screen. Not while
+// title and drawing would not fit in one refresh one after the other, and rarer each time the queue comes straight back.
+static int64_t RefreshStart(int64_t next, int64_t now, int64_t period, int64_t shown, int64_t worked) {
+    static int64_t retry = 0, backoff = 0, drained = 0;
+    static int waiting = 0;
+    int64_t off = (next - shown) % period;
+    if (off > period / 2) off -= period;
+    if (off < -period / 2) off += period;
+    next -= std::clamp<int64_t>(off, -20000, 20000);
+    const int64_t waited = g_title_waited_ns.exchange(0, std::memory_order_relaxed);
+    const int64_t title = std::max<int64_t>(worked - waited, 0), drew = g_drew_ns.load(std::memory_order_relaxed);
+    waiting = waited > period / 7 ? waiting + 1 : 0;
+    if (waiting < 12 || now < retry) return next;
+    if (std::max(title, drew) + std::min(title, drew) / 3 > period - period / 12) return next;
+    constexpr int64_t kSecond = 1000000000;
+    backoff = now - drained < 2 * kSecond + backoff ? std::min(backoff * 2, 30 * kSecond) : kSecond / 2;
+    drained = now;
+    retry = now + backoff;
+    waiting = 0;
+    static uint32_t told = 0;
+    if (told++ < 20) LOGR("frames: one queued too many drained (title %.1f ms, drawing %.1f ms)", title / 1e6, drew / 1e6);
+    return next + period;
+}
+
 void Pace(uint32_t vblanks) {
     using clock = std::chrono::steady_clock;
     static clock::time_point next = clock::now();
@@ -417,8 +446,15 @@ void Pace(uint32_t vblanks) {
     }
     next += period;
     if (next < now - period) next = now;
+    static clock::time_point resumed = now;  // when the title last went on
+    if (const int64_t shown = g_shown_ns.load(std::memory_order_relaxed)) {
+        const auto ns = [](auto d) { return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count()); };
+        next = clock::time_point(std::chrono::duration_cast<clock::duration>(std::chrono::nanoseconds(RefreshStart(
+            ns(next.time_since_epoch()), ns(now.time_since_epoch()), period.count(), shown, ns(now - resumed)))));
+    }
     while (clock::now() + std::chrono::milliseconds(2) < next) Sleep(1);
     while (clock::now() < next) std::this_thread::yield();
+    resumed = clock::now();
 }
 
 }  // namespace app

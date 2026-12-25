@@ -4794,6 +4794,7 @@ void D3D12Backend::Present(const Surface& front) {
     DrawFrame(t, bi);
     Submit(false);
     DeliverReports();
+    const auto drawn = std::chrono::steady_clock::now();
     bool vsync = app::Get().vsync;
     auto perf_swap = PerfNow();
     if (vsync && tearing_ && PresentUnsynced()) vsync = false;
@@ -4801,6 +4802,7 @@ void D3D12Backend::Present(const Surface& front) {
         ReportRemoved("presenting");
     g_perf.swap += PerfMs(perf_swap);
     if (latency_wait_) WaitForSingleObjectEx(latency_wait_, 1000, FALSE);
+    NoteShown(vsync && latency_wait_, drawn);
 
     presents_++;
     // every 5 seconds, kept in release builds: video memory and what the renderer holds (a build-up before a hang)

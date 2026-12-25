@@ -317,6 +317,13 @@ void Pace(uint32_t vblanks = 1);
 inline std::atomic<uint32_t> g_pace_hz{60};
 // the frames a second Pace last held the title to, 0 unpaced: whether vsync shows them evenly (gpu::PresentUnsynced)
 inline std::atomic<uint32_t> g_paced_hz{0};
+// when a frame shown at a refresh went up (steady_clock, ns), while the frame rate is the display's: Pace starts the title's
+// frames there, so neither clock runs away from the other. 0 otherwise.
+inline std::atomic<int64_t> g_shown_ns{0};
+// with it: what drawing the last frame took from the refresh before it on, and how long the title waited for the render
+// thread since the last Pace. A title that waits every frame has a frame queued too many.
+inline std::atomic<int64_t> g_drew_ns{0};
+inline std::atomic<int64_t> g_title_waited_ns{0};
 inline uint32_t PaceRate(uint32_t cap, uint32_t vblanks) {
     if (!vblanks) return cap;
     uint32_t fps = g_pace_hz.load(std::memory_order_relaxed) / vblanks;

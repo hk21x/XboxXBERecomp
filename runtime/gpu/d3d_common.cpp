@@ -4,6 +4,7 @@
 
 #include <d3dcompiler.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -979,6 +980,16 @@ bool PresentUnsynced() {
              uneven ? "not a multiple, frames are presented when paced, not at a refresh" : "presented at a refresh with vsync");
     }
     return uneven;
+}
+
+void NoteShown(bool synced, std::chrono::steady_clock::time_point drawn) {
+    const uint32_t hz = DisplayHz(), rate = app::g_paced_hz.load(std::memory_order_relaxed);
+    const bool each = synced && hz > 60 && (rate == hz || rate == hz + 1);
+    const auto ns = [](std::chrono::steady_clock::time_point t) {
+        return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
+    };
+    if (const int64_t last = app::g_shown_ns.load(std::memory_order_relaxed)) app::g_drew_ns.store(ns(drawn) - last, std::memory_order_relaxed);
+    app::g_shown_ns.store(each ? ns(std::chrono::steady_clock::now()) : 0, std::memory_order_relaxed);
 }
 
 bool DepthTested(const State& s) { return s.rs[kRsZEnable] && SimpleState(s, kMZFunc) != 0x207; }
