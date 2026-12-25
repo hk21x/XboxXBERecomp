@@ -315,6 +315,8 @@ void Pace(uint32_t vblanks = 1);
 // frames a second for a title asking for vblanks within cap (0 unlimited); 0 unpaced
 // the display rate a present interval counts in: the console's 60, a title drawing faster sets more (its cap still applies)
 inline std::atomic<uint32_t> g_pace_hz{60};
+// the frames a second Pace last held the title to, 0 unpaced: whether vsync shows them evenly (gpu::PresentUnsynced)
+inline std::atomic<uint32_t> g_paced_hz{0};
 inline uint32_t PaceRate(uint32_t cap, uint32_t vblanks) {
     if (!vblanks) return cap;
     uint32_t fps = g_pace_hz.load(std::memory_order_relaxed) / vblanks;

@@ -389,6 +389,7 @@ void Pace(uint32_t vblanks) {
         next = clock::now();
     }
     uint32_t cap = PaceRate(Get().fps_cap, vblanks);
+    g_paced_hz.store(cap, std::memory_order_relaxed);
     auto now = clock::now();
     if (!cap) {
         next = now;
