@@ -84,6 +84,29 @@ void UpdatePads() {
 
 void ReadPad(SDL_Gamepad* pad, float* v);
 
+// A controller's motors, the pad thread's. A title may set them anew at every poll, up to 144 times a second; a controller
+// on Bluetooth takes a few dozen orders a second, each answered over the air. The rest queued up in the system, out of our
+// reach, and the motors played it out long after the title had stopped them (22,500 orders were left when a controller was
+// switched off after 50 minutes of PGR2). So it is told once every kMotorsEvery at most: the strongest asked for since the
+// order before, so that a short knock is felt.
+constexpr auto kMotorsEvery = std::chrono::milliseconds(80);
+struct Motors {
+    uint16_t left = 0, right = 0;  // the strongest since the last order
+    uint32_t told = 0;             // left << 16 | right
+    std::chrono::steady_clock::time_point next{};
+
+    void Set(SDL_Gamepad* pad, uint32_t want, std::chrono::steady_clock::time_point now) {
+        left = std::max(left, uint16_t(want >> 16)), right = std::max(right, uint16_t(want));
+        if (now < next) return;
+        const uint32_t order = uint32_t(left) << 16 | right;
+        left = right = 0;
+        if (order == told) return;
+        SDL_RumbleGamepad(pad, uint16_t(order >> 16), uint16_t(order), 0);
+        told = order;
+        next = now + kMotorsEvery;
+    }
+};
+
 // reads every pad about once a millisecond into g_snap, sets the motors asked for; nothing the game waits on
 void PadThread() {
     int count = 0;
@@ -91,7 +114,7 @@ void PadThread() {
         for (int i = 0; i < count; i++) AddPad(ids[i]);
         SDL_free(ids);
     }
-    uint32_t rumble_set[4] = {};
+    Motors motors[4];
     for (;;) {
         auto pump = std::chrono::steady_clock::now();
         UpdatePads();
@@ -113,14 +136,10 @@ void PadThread() {
             ReadPad(g_pads[i], snap[i].in);
             for (auto [button, mask] : kFaceButtons)
                 if (SDL_GetGamepadButton(g_pads[i], button)) face |= mask;
-            uint32_t want = g_rumble_want[i].load();
-            if (want != rumble_set[i]) {
-                SDL_RumbleGamepad(g_pads[i], uint16_t(want >> 16), uint16_t(want), 0);
-                rumble_set[i] = want;
-            }
+            motors[i].Set(g_pads[i], g_rumble_want[i].load(), std::chrono::steady_clock::now());
         }
         for (int i = 0; i < 4; i++)
-            if (!g_pads[i]) rumble_set[i] = 0;  // a pad plugged in later starts still, then takes what is asked
+            if (!g_pads[i]) motors[i] = {};  // a pad plugged in later starts still, then takes what is asked
         {
             std::lock_guard lock(g_lock);
             for (int i = 0; i < 4; i++) g_snap[i] = snap[i];
