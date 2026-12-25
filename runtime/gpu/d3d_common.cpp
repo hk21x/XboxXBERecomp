@@ -4,6 +4,7 @@
 
 #include <d3dcompiler.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -953,20 +954,42 @@ UINT ScaleUnsigned(int32_t v, float sc) { return UINT(uint32_t(v) * sc); }
 // screens' 2D W-buffered with LESSEQUAL at rhw 0.5 to 1, while light glows and their visibility probes lie in the
 // world (rhw about 0.01) and stay.
 // depth on with a comparison that can fail (PGR1 draws its HUD with depth on and the comparison ALWAYS)
-bool PresentUnsynced() {
-    static const bool uneven = [] {
+static uint32_t DisplayHz() {
+    static const uint32_t hz = []() -> uint32_t {
 #ifdef _WIN32
         DEVMODEW display{};
         display.dmSize = sizeof(display);
-        if (std::getenv("XBE_VSYNC_ALWAYS") || !EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &display)) return false;
-        const bool u = display.dmDisplayFrequency > 60 && display.dmDisplayFrequency % 60 != 0;
-        if (u) LOGR("display: %u Hz is not a multiple of 60: frames are presented when paced, not at a refresh", unsigned(display.dmDisplayFrequency));
-        return u;
-#else
-        return false;
+        if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &display)) return display.dmDisplayFrequency;
 #endif
+        return 0;
     }();
-    return uneven && app::Get().fps_cap != 0;
+    return hz;
+}
+
+bool PresentUnsynced() {
+    static const bool always = std::getenv("XBE_VSYNC_ALWAYS") != nullptr;
+    const uint32_t hz = DisplayHz(), rate = app::g_paced_hz.load(std::memory_order_relaxed);
+    if (always || hz <= 60 || !app::Get().fps_cap) return false;
+    // 143 for a display at 143.98 Hz: one more divides too. Faster than the display, the menus' 60 decides
+    const uint32_t by = rate && rate <= hz + 1 ? rate : 60;
+    const bool uneven = hz % by != 0 && (hz + 1) % by != 0;
+    static uint32_t told = 0;
+    if (told != by * 2 + uneven) {
+        told = by * 2 + uneven;
+        LOGR("display: %u Hz, %u frames a second: %s", hz, by,
+             uneven ? "not a multiple, frames are presented when paced, not at a refresh" : "presented at a refresh with vsync");
+    }
+    return uneven;
+}
+
+void NoteShown(bool synced, std::chrono::steady_clock::time_point drawn) {
+    const uint32_t hz = DisplayHz(), rate = app::g_paced_hz.load(std::memory_order_relaxed);
+    const bool each = synced && hz > 60 && (rate == hz || rate == hz + 1);
+    const auto ns = [](std::chrono::steady_clock::time_point t) {
+        return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
+    };
+    if (const int64_t last = app::g_shown_ns.load(std::memory_order_relaxed)) app::g_drew_ns.store(ns(drawn) - last, std::memory_order_relaxed);
+    app::g_shown_ns.store(each ? ns(std::chrono::steady_clock::now()) : 0, std::memory_order_relaxed);
 }
 
 bool DepthTested(const State& s) { return s.rs[kRsZEnable] && SimpleState(s, kMZFunc) != 0x207; }

@@ -545,6 +545,7 @@ private:
         }
         wanted_.store(~0ull);
         uint64_t ns = Ns(t);
+        app::g_title_waited_ns.fetch_add(int64_t(ns), std::memory_order_relaxed);
         g_perf_wait_ns += ns;
         g_perf_wait_kind_ns[size_t(kind)] += ns;
         if (why) {

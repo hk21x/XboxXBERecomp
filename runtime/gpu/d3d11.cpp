@@ -2153,6 +2153,7 @@ void D3D11Backend::Present(const Surface& front) {
     D3D11_VIEWPORT vp{0, 0, float(bb_w_), float(bb_h_), 0, 1};
     ctx_->RSSetViewports(1, &vp);
     RenderUi();
+    const auto drawn = std::chrono::steady_clock::now();
     bool vsync = app::Get().vsync;
     if (vsync && tearing_ && PresentUnsynced()) vsync = false;
     if (FAILED(swap_->Present(vsync ? 1 : 0, !vsync && tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0))) {
@@ -2165,6 +2166,7 @@ void D3D11Backend::Present(const Surface& front) {
         }
     }
     if (latency_wait_) WaitForSingleObjectEx(latency_wait_, 1000, FALSE);
+    NoteShown(vsync && latency_wait_, drawn);
     // the flip model unbinds the back buffer
     Unbind();
     DeliverReports(false);
