@@ -450,6 +450,12 @@ std::recursive_mutex& Lock() { return g_lock; }
 void WalkPending();  // below, with the vertex shader constants
 void WalkBeforeState();
 
+void d3d::DrawEffects(const gpu::ViewEffects& effects) {
+    std::lock_guard lock(g_lock);
+    WalkBeforeState();
+    if (g_backend) g_backend->DrawEffects(g_state, effects);
+}
+
 using namespace d3d;
 
 // device

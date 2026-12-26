@@ -47,7 +47,7 @@ constexpr uint32_t kHeaderRing = 1u << 20;  // guest memory for header copies; a
 
 enum class WaitFor : uint8_t { ReadBack, Resource, Fence, Flush, Copy, Frame, Count };
 
-enum class Op : uint8_t { State, Draw, Clear, Copy, Present, Sync, RecordLate, Flush, Gamma, ClearReport, GetReport };
+enum class Op : uint8_t { State, Draw, Clear, Copy, Present, Sync, RecordLate, Flush, Gamma, ClearReport, GetReport, Effects };
 
 struct Cmd {
     Op op;
@@ -244,6 +244,16 @@ public:
         Use(dst.header);
         Written(dst);
         g_perf_capture_ns += Ns(t);
+    }
+
+    void DrawEffects(const State& s, const ViewEffects& e) override {
+        SendState(s);
+        Cmd c{Op::Effects};
+        c.data = Put(&e, sizeof(e));
+        cur_->cmds.push_back(c);
+        Use(s.rt.header);
+        Use(s.zs.header);
+        Written(s.rt);
     }
 
     void Present(const Surface& front) override {
@@ -855,6 +865,12 @@ private:
                 break;
             case Op::Clear: inner_->Clear(state_, c.a, c.size ? data : nullptr, c.b, c.c, c.f, c.d); break;
             case Op::Copy: inner_->Copy(c.s1, c.s2, c.a, c.b, c.c); break;
+            case Op::Effects: {
+                ViewEffects e;
+                std::memcpy(&e, data, sizeof(e));
+                inner_->DrawEffects(state_, e);
+                break;
+            }
             case Op::Present: {
                 inner_->Present(c.s1);
                 // XBE_PERF: how long after the title finished the frame it was presented, and how that changes from frame

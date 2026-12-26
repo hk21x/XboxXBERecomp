@@ -129,6 +129,7 @@ public:
         r.s1 = src, r.s2 = dst, r.a = count, r.b = rects, r.c = points;
     }
     void Present(const Surface& front) override;
+    void DrawEffects(const State& s, const ViewEffects& e) override { inner_->DrawEffects(s, e); }
     void Sync(uint32_t va, uint32_t size) override { inner_->Sync(va, size); }
     void SyncVertices(uint32_t va) override { inner_->SyncVertices(va); }
     void SyncLate(uint32_t va) override { inner_->SyncLate(va); }

@@ -600,6 +600,7 @@ private:
     void UploadGammaRamp();
     void DrawFrame(Target* t, uint32_t bi);
     void BlitFrame(ID3D12Resource* frame, DXGI_FORMAT fmt);
+    void DrawEffects(const State& s, const ViewEffects& e) override;
     bool SmaaFrame(Target& t);  // Settings::smaa: the frame through SMAA's passes into smaa_[2], false when it cannot
     bool EnsureSmaa(uint32_t w, uint32_t h);
     void HoldFrame(Target& t, const Surface& front);
@@ -799,6 +800,8 @@ private:
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_RENDER_TARGET;
     } smaa_[3];
     ComPtr<ID3D12Resource> smaa_area_, smaa_search_;
+    SmaaPass motion_;  // DrawEffects: where each pixel moved, its depth and body
+    uint32_t motion_w_ = 0, motion_h_ = 0;
     uint32_t smaa_w_ = 0, smaa_h_ = 0;
     ComPtr<ID3D12Resource> SmaaLookup(DXGI_FORMAT fmt, uint32_t w, uint32_t h, const unsigned char* bytes, uint32_t row);
     ComPtr<ID3D12Resource> bb_[kFrames];
@@ -4148,6 +4151,75 @@ bool D3D12Backend::EnsureSmaa(uint32_t w, uint32_t h) {
     smaa_w_ = w;
     smaa_h_ = h;
     return true;
+}
+
+// The view as drawn so far, its samples resolved, through ViewEffects' two passes: where each pixel moved (motion_), then the
+// blurred picture back into the target. The 2D drawn after it goes over the result.
+void D3D12Backend::DrawEffects(const State& s, const ViewEffects& e) {
+    MakeDescriptorRoom();
+    Target* t = FindTarget(s.rt, false);
+    Target* z = FindTarget(s.zs, true);
+    if (!t || !z || t->w != z->w || t->h != z->h || t->range != 1) {
+        LOG_FIRST(4, "d3d12: view effects left out: colour %08X, depth %08X", s.rt.data, s.zs.data);
+        return;
+    }
+    constexpr DXGI_FORMAT kMotion = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    if (motion_w_ != t->w || motion_h_ != t->h) {
+        if (motion_.res) {
+            CurrentFrame().garbage.push_back(motion_.res);
+            motion_.res.Reset();
+            free_rtv_.push_back(motion_.view);
+        }
+        motion_w_ = motion_h_ = 0;
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC td = Texture2DDesc(kMotion, t->w, t->h);
+        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        motion_.state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        if (free_rtv_.empty() ||
+            FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, motion_.state, nullptr, IID_PPV_ARGS(&motion_.res)))) {
+            LOG_FIRST(4, "d3d12: no target for the view effects at %ux%u", t->w, t->h);
+            return;
+        }
+        motion_.view = free_rtv_.back();
+        free_rtv_.pop_back();
+        dev_->CreateRenderTargetView(motion_.res.Get(), nullptr, Cpu(rtv_heap_.Get(), motion_.view, rtv_inc_));
+        motion_w_ = t->w;
+        motion_h_ = t->h;
+        LOGR("d3d12: view effects at %ux%u", t->w, t->h);
+    }
+    ID3D12PipelineState* find = EnsurePassPipeline(kViewEffectsHlsl, "psmotion", kMotion, -1);
+    ID3D12PipelineState* blur = EnsurePassPipeline(kViewEffectsHlsl, "psblur", t->fmt, -1);
+    if (!find || !blur) return;
+    Settle(*t);
+    Settle(*z);
+    ID3D12Resource* drawn = Feedback(*t);
+    if (!drawn) return;
+    const float head[8] = {float(t->w), float(t->h), 1.0f / t->w, 1.0f / t->h, float(presents_ % 64)};
+    Alloc cb = Upload(sizeof(head) + sizeof(e), 256);
+    std::memcpy(cb.cpu, head, sizeof(head));
+    std::memcpy(cb.cpu + sizeof(head), &e, sizeof(e));
+    auto pass = [&](ID3D12PipelineState* pso, uint32_t view, ID3D12Resource* a, DXGI_FORMAT af, ID3D12Resource* b) {
+        uint32_t slot = AllocSrvSlots(4);
+        SetBlitTarget(Cpu(rtv_heap_.Get(), view, rtv_inc_), t->w, t->h);
+        for (uint32_t i = 0; i < 4; i++) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+            sv.Format = i == 0 ? af : i == 1 ? kMotion : kBgra;
+            sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            sv.Texture2D.MipLevels = 1;
+            dev_->CreateShaderResourceView(i == 0 ? a : i == 1 ? b : nullptr, &sv, Cpu(srv_heap_.Get(), slot + i, srv_inc_));
+        }
+        DrawFullScreen(pso, cb.gpu, slot);
+    };
+    Transition(z->res.Get(), z->state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(motion_.res.Get(), motion_.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    pass(find, motion_.view, z->res.Get(), DXGI_FORMAT_R24_UNORM_X8_TYPELESS, nullptr);
+    Transition(motion_.res.Get(), motion_.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(t->res.Get(), t->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    pass(blur, t->view, drawn, t->fmt, motion_.res.Get());
+    Wrote(*t);
+    t->drawn = true;
+    bound_rt_ = bound_ds_ = nullptr;
 }
 
 bool D3D12Backend::SmaaFrame(Target& t) {
